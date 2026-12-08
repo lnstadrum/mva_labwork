@@ -52,7 +52,7 @@ var gl
 /// Initializes WebGL context.
 function initialize(canvas) {
   // Get WebGL context, make sure it works
-  gl = canvas.getContext("webgl");
+  gl = canvas.getContext("webgl", { alpha: false, preserveDrawingBuffer: true });
   if (!gl)
     throw new Error("WebGL does not seem to work in your web browser :(")
 
@@ -178,7 +178,10 @@ function buildProgramFromSource(vertexShaderSrc, fragmentShaderSrc) {
   
   // Check error
   checkGlError()
-  
+
+  // Keep the source code to tell misspelled uniform variables from unused ones in runProgram()
+  program.sourceCode = vertexShaderSrc + "\n" + fragmentShaderSrc
+
   return program
 }
 
@@ -204,6 +207,14 @@ function makeTextureFromImage(imgId) {
   const image = document.getElementById(imgId);
   if (!image)
     throw new Error("Unable to find " + imgId + " element")
+  if (image instanceof HTMLImageElement && (!image.complete || !image.naturalWidth))
+    throw new Error("Image " + imgId + " is not loaded")
+
+  // Maximum texture size depends on the GPU
+  const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  if (image.naturalWidth > maxSize || image.naturalHeight > maxSize)
+    throw new Error("Image " + imgId + " is too large: textures are limited to " +
+                    maxSize + "x" + maxSize + " pixels on this machine")
 
   // Allocate texture
   const texture = gl.createTexture();
@@ -213,7 +224,12 @@ function makeTextureFromImage(imgId) {
   // Set up sampling parameters
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  
+
+  // Take the pixel values as they are stored in the image file. By default a browser is free to
+  // convert them according to the color profile of the image and of the display, so that the
+  // same image may give different values on different machines.
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+
   // Upload the texture contents
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
 
@@ -233,6 +249,15 @@ function makeEmptyTexture(width, height) {
   // Check inputs
   if (!width || !height)
     throw new Error("Width and height are required")
+
+  // Texture size is a whole number of pixels. Round down the same way WebGL does (e.g. when
+  // halving an odd size), so that the returned size is the actual one.
+  width = Math.floor(width);
+  height = Math.floor(height);
+  const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  if (!(width >= 1 && height >= 1 && width <= maxSize && height <= maxSize))
+    throw new Error("Texture width and height are expected between 1 and " + maxSize + " pixels")
+
   const texture = gl.createTexture();
 
   // Allocate, set parameters
@@ -265,8 +290,17 @@ function runProgram(program, inputs, outputTexture) {
   for (const name in inputs) {
     // Look up the uniform variable in the shader
     const loc = gl.getUniformLocation(program, name);
-    if (loc == null)
-      throw new Error("Unable to look up texture variable " + name + " in the program");
+    if (loc == null) {
+      // GLSL compilers discard uniform variables having no effect on the shader output. How far
+      // they go depends on the browser and the GPU driver, so skip a variable which is there in
+      // the source code to get the same behavior everywhere.
+      const identifiers = (program.sourceCode || "").split(/[^A-Za-z0-9_]+/);
+      if (identifiers.indexOf(name) >= 0) {
+        console.warn("Uniform variable " + name + " is not used by the program, ignoring its value");
+        continue;
+      }
+      throw new Error("Unable to look up uniform variable " + name + " in the program");
+    }
 
     // If got a number, set a scalar uniform variable
     if (!isNaN(inputs[name])) {
@@ -335,8 +369,9 @@ function runProgram(program, inputs, outputTexture) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.uniform1i(gl.getUniformLocation(program, "u_flip"), 1)
 
-    outputWidth = gl.canvas.width
-    outputHeight = gl.canvas.height
+    // Actual canvas resolution: may be smaller than the requested one if the GPU cannot afford it
+    outputWidth = gl.drawingBufferWidth
+    outputHeight = gl.drawingBufferHeight
   }
   
 
@@ -360,6 +395,8 @@ function runProgram(program, inputs, outputTexture) {
 
   // Initiate render pass (draw primitives)
   gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  checkGlError()
 }
 
 
@@ -382,8 +419,9 @@ function getKnobValue(id) {
   Promise.all(
     Array.from(document.images).map(
       function (img) {
+        // An image which failed to load is "complete" too, but has no pixels
         if (img.complete)
-          return Promise.resolve();
+          return (img.naturalWidth || !img.src) ? Promise.resolve() : Promise.reject(img.src);
         return new Promise(function(resolve, reject) {
           img.addEventListener('load', resolve);
           img.addEventListener('error', function() { reject(img.src) });

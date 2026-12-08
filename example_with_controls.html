@@ -2,6 +2,7 @@
 <html>
 
 <head>
+  <meta charset="utf-8">
   <link rel="stylesheet" href="style.css">
   <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jQuery-Knob/1.2.13/jquery.knob.min.js"></script>
@@ -64,17 +65,23 @@
     // Setup a program
     const program = buildProgram("colorChannelWeightingShader")
 
+    // Make the input texture once: no need to upload the image again on every knob change
+    const inputImage = makeTextureFromImage("carousel_1mpix")
+
     // Listen to knob changes using this function
     document.onknobchange = function() {
       // Fill inputs: an image and an array with knob values
       const inputs = {
-        inputImage: makeTextureFromImage("carousel_1mpix"),
+        inputImage: inputImage,
         weight: [getKnobValue("r_weight"), getKnobValue("g_weight"), getKnobValue("b_weight")]
       }
 
       // Run the program
       runProgram(program, inputs)
     }
+
+    // Call it once to render the image with the initial knob values
+    document.onknobchange()
   }
 </script>
 
